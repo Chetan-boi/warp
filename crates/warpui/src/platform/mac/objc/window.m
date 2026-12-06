@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <AppKit/NSAccessibility.h>
 #import <AppKit/NSAccessibilityConstants.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -638,7 +639,96 @@ void init_warp_nswindow(NSWindow<WarpWindowProtocol> *window, bool testMode, boo
 // A panel is basically a NSWindow with the exception that it could be displayed
 // above fullscreen apps.
 @interface WarpPanel : NSPanel <WarpWindowProtocol>
+// Ghostty-style slide (chetan fork). While sliding the panel sits partly off screen, so AppKit
+// must not clamp its frame back on screen.
+@property(nonatomic) BOOL sliding;
+// Where the panel rests when fully shown; slides go to and from just past this screen edge.
+@property(nonatomic) NSRect slideHomeFrame;
 @end
+
+// MARK: Hotkey window slide (chetan fork)
+//
+// The hotkey window slides in from the screen edge it's pinned to and slides back out when
+// hidden, like Ghostty's quick terminal. Respects "Reduce motion".
+
+static const NSTimeInterval kHotkeySlideDuration = 0.2;
+// Bumped by every slide; a completion handler only acts if no newer slide has started (e.g. the
+// hotkey was pressed again mid-animation).
+static NSUInteger hotkeySlideGeneration = 0;
+
+static BOOL hotkey_slide_enabled(NSWindow *window) {
+    return [window isKindOfClass:[WarpPanel class]] &&
+           ![[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
+}
+
+// `home` moved just past the edge of its screen that it's pinned to (top unless clearly pinned to
+// another edge).
+static NSRect hotkey_offscreen_frame(NSRect home) {
+    NSScreen *screen = [NSScreen mainScreen];
+    NSPoint center = NSMakePoint(NSMidX(home), NSMidY(home));
+    for (NSScreen *candidate in [NSScreen screens]) {
+        if (NSPointInRect(center, candidate.frame)) {
+            screen = candidate;
+            break;
+        }
+    }
+    NSRect visible = screen.visibleFrame;
+    NSRect bounds = screen.frame;
+    NSRect away = home;
+    if (NSMinY(home) <= NSMinY(visible) + 1 && NSMaxY(home) < NSMaxY(visible) - 1) {
+        away.origin.y = NSMinY(bounds) - NSHeight(home);
+    } else if (NSMinX(home) <= NSMinX(visible) + 1 && NSMaxX(home) < NSMaxX(visible) - 1) {
+        away.origin.x = NSMinX(bounds) - NSWidth(home);
+    } else if (NSMaxX(home) >= NSMaxX(visible) - 1 && NSMinX(home) > NSMinX(visible) + 1) {
+        away.origin.x = NSMaxX(bounds);
+    } else {
+        away.origin.y = NSMaxY(bounds);
+    }
+    return away;
+}
+
+static void hotkey_slide_to(WarpPanel *panel, NSRect frame, CAMediaTimingFunctionName timing,
+                            void (^done)(void)) {
+    NSUInteger generation = ++hotkeySlideGeneration;
+    [NSAnimationContext
+        runAnimationGroup:^(NSAnimationContext *context) {
+          context.duration = kHotkeySlideDuration;
+          context.timingFunction = [CAMediaTimingFunction functionWithName:timing];
+          [[panel animator] setFrame:frame display:YES];
+        }
+        completionHandler:^{
+          if (generation != hotkeySlideGeneration) {
+              return;
+          }
+          if (done) {
+              done();
+          }
+          panel.sliding = NO;
+        }];
+}
+
+// Call before ordering the panel front: parks a hidden panel just off screen so it doesn't flash
+// at its final position. Returns the frame to slide to.
+static NSRect hotkey_slide_in_prepare(WarpPanel *panel) {
+    NSRect home = panel.sliding ? panel.slideHomeFrame : panel.frame;
+    panel.slideHomeFrame = home;
+    panel.sliding = YES;
+    if (![panel isVisible]) {
+        [panel setFrame:hotkey_offscreen_frame(home) display:NO];
+    }
+    return home;
+}
+
+static void hotkey_slide_out_and_order_out(WarpPanel *panel) {
+    NSRect home = panel.sliding ? panel.slideHomeFrame : panel.frame;
+    panel.slideHomeFrame = home;
+    panel.sliding = YES;
+    hotkey_slide_to(panel, hotkey_offscreen_frame(home), kCAMediaTimingFunctionEaseIn, ^{
+      [panel orderOut:nil];
+      // Park it back home, where Warp's own repositioning logic expects it to be.
+      [panel setFrame:home display:NO];
+    });
+}
 
 @implementation WarpPanel {
     // The windowState is managed on the Rust side.
@@ -655,6 +745,13 @@ void init_warp_nswindow(NSWindow<WarpWindowProtocol> *window, bool testMode, boo
 
 @synthesize testMode;
 @synthesize hideTitleBar;
+
+- (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen *)screen {
+    if (self.sliding) {
+        return frameRect;
+    }
+    return [super constrainFrameRect:frameRect toScreen:screen];
+}
 
 - (void)applyTitlebarHeight:(CGFloat)height {
     _isApplyingTitlebarHeight = YES;
@@ -772,7 +869,12 @@ void init_warp_nswindow(NSWindow<WarpWindowProtocol> *window, bool testMode, boo
          NSWindowCollectionBehaviorFullScreenAuxiliary);
 
     [self setMovable:NO];
+    BOOL slide = hotkey_slide_enabled(self);
+    NSRect home = slide ? hotkey_slide_in_prepare(self) : self.frame;
     [self makeKeyAndOrderFront:nil];
+    if (slide) {
+        hotkey_slide_to(self, home, kCAMediaTimingFunctionEaseOut, nil);
+    }
     activate_app_and_focus_window(self);
 }
 
@@ -1083,10 +1185,17 @@ void show_window_and_focus_app(WarpWindow<WarpWindowProtocol> *window, bool brin
     // requires explicit registration in the window list).
     [NSApp addWindowsItem:window title:[window title] filename:NO];
 
+    WarpPanel *slidingPanel =
+        (bringToFront && hotkey_slide_enabled(window)) ? (WarpPanel *)window : nil;
+    NSRect slideHome = slidingPanel ? hotkey_slide_in_prepare(slidingPanel) : NSZeroRect;
+
     if (bringToFront) {
         [window makeKeyAndOrderFront:nil];
     } else {
         [window makeKeyWindow];
+    }
+    if (slidingPanel) {
+        hotkey_slide_to(slidingPanel, slideHome, kCAMediaTimingFunctionEaseOut, nil);
     }
 
     // There are some edge cases with the hot key window in a multi-screen setup that toggling
@@ -1108,6 +1217,11 @@ void hide_window(WarpWindow<WarpWindowProtocol> *window) {
         [PreviousStateHelper activatePreviousState:previouslyActiveAppPID];
     }
     previouslyActiveAppPID = nil;
+
+    if (hotkey_slide_enabled(window) && [window isVisible]) {
+        hotkey_slide_out_and_order_out((WarpPanel *)window);
+        return;
+    }
 
     // Order out removes window from the screen but still maintains the NSWindow object.
     [window orderOut:nil];
