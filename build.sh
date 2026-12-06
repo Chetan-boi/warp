@@ -126,7 +126,7 @@ enabled = true
 keybinding = "cmd-escape"
 active_pin_position = "top"
 hide_window_when_unfocused = true
-pin_position_to_size_percentages = { top = { width = 100, height = 40 }, bottom = { width = 100, height = 30 }, left = { width = 40, height = 100 }, right = { width = 40, height = 100 } }
+pin_position_to_size_percentages = { top = { width = 62, height = 45 }, bottom = { width = 100, height = 30 }, left = { width = 40, height = 100 }, right = { width = 40, height = 100 } }
 """
 tomllib.loads(text)  # refuse to write a broken file
 open(path, "w").write(text)
