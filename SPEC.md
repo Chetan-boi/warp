@@ -18,6 +18,7 @@ unless Chetan says it's build day.
 | **Per-pane background images** | In Warp, the theme background image spans the whole window across split panes. In Ghostty each split pane draws its own copy of the image, fitted to that pane. He wants Ghostty's behaviour. |
 | **No AI at all** | Warp pushes AI everywhere (agent mode, AI context menus, cloud agents, voice input). He finds it noise. |
 | **macOS only** | It's the only machine he uses, and he wants shorter compile times. |
+| **His custom Warp icon** | Custom-made `.icns` from `~/Pictures/Icons/App/Warp_HdhZpZCbCC-823244e910.icns`, copied into the repo as `script/chetan/AppIcon.icns`. |
 | **Quick terminal (drop-down on a hotkey)** | *Already built into Warp:* Settings → Features → Keys → Global hotkey → "Dedicated hotkey window". No fork work needed. |
 
 Rules Chetan set:
@@ -34,7 +35,8 @@ Rules Chetan set:
 - [x] macOS-only: investigated, nothing worth deleting (§4)
 - [x] Cursor trail shader in Metal: **code written 6 Dec, never compiled** (§7)
 - [x] Per-pane background image: **code written 6 Dec, never compiled** (§8)
-- [ ] **Build day 1:** install the Metal toolchain, first build with `script/chetan/run`, fix
+- [x] `build.sh`: one command for the whole build, including the custom icon (§5)
+- [ ] **Build day 1:** `./build.sh`. Under the hood it installs the Metal toolchain, first build with `script/chetan/run`, fix
       whatever breaks (§5), then test both features by hand (§7, §8 "How to test")
 - [ ] Later: decide whether to also propose either feature upstream (needs his own hand-written spec, see §10)
 
@@ -100,6 +102,28 @@ Checked 6 Dec 2026:
 ---
 
 ## 5. Build day: step by step (NOT done yet)
+
+**Short version: run `./build.sh`** (or `./build.sh --debug` while fixing compile errors).
+It does everything below automatically, in this order:
+
+1. installs the Metal toolchain if missing
+2. compiles `shaders.metal` on its own (shader errors in seconds, not after a long Rust build)
+3. bootstraps on first run only, with `--skip-common-skills`
+4. builds via `script/chetan/run` (release by default)
+5. swaps in `script/chetan/AppIcon.icns` (sets `CFBundleIconFile`, removes
+   `CFBundleIconFile`'s adaptive-icon rival `CFBundleIconName`), then **re-signs** with the
+   same `codesign` line as `script/macos/run`, because editing the bundle breaks its signature
+6. first run only: copies `~/.warp` settings, keybindings and themes to `~/.warp-oss`
+   and sets `app_icon = "default"`. Any other value, like his `"comets"`, replaces the
+   Dock icon at runtime (`app/src/appearance.rs::set_app_icon`) and would hide the
+   custom icon.
+7. release: installs to `~/Applications/WarpOss.app` and opens it (refuses if it's
+   running). Debug: opens it from `target/`.
+
+`build.sh` passes `shellcheck` and `bash -n` under macOS's bash 3.2. The settings rewrite
+was tested on a copy of his real settings.toml. The rest has never run.
+
+The manual steps below are what build.sh automates; keep them for debugging.
 
 Machine facts (6 Dec 2026): full Xcode is installed, but its **Metal toolchain is
 not**. `xcrun metal` fails with "missing Metal Toolchain" (newer Xcode downloads it
@@ -380,6 +404,8 @@ shaders, both renderers. Days of work, and goes through #7959's spec process.
 | `crates/warpui/src/platform/mac/window.rs` | `redisplay_current_scene()` | keep the trail animating |
 | `app/src/pane_group/pane/view/mod.rs` | `with_pane_background_image` | per-pane image |
 | `app/src/workspace/view.rs` | window image → plain fill, imports | per-pane image |
+| `build.sh` | new | one-command build, icon, settings copy, install |
+| `script/chetan/AppIcon.icns` | new (his custom icon) | app icon |
 | `.git/config` (local only, not committed) | `filter.lfs.*` emptied | no git-lfs needed |
 
 The feature work touches 11 upstream files, mostly small additive edits. The renderer is the
