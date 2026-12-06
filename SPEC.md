@@ -33,10 +33,16 @@ Rules Chetan set:
 - [x] Git LFS disabled for this repo only (see §6). Checkout is complete.
 - [x] AI switched off (§3). No code deleted.
 - [x] macOS-only: investigated, nothing worth deleting (§4)
-- [x] Cursor trail shader in Metal: **code written 6 Dec, never compiled** (§7)
-- [x] Per-pane background image: **code written 6 Dec, never compiled** (§8)
+- [x] Cursor trail shader in Metal (§7)
+- [x] Per-pane background image (§8)
+- [x] Hotkey window slides in/out like Ghostty's quick terminal (§7b)
 - [x] `build.sh`: one command for the whole build, including the custom icon (§5)
-- [ ] **Build day 1:** `./build.sh`. Under the hood it installs the Metal toolchain, first build with `script/chetan/run`, fix
+- [x] **Build day 1 (6 Dec 2026): built, signed and installed** to `~/Applications/WarpOss.app`.
+      Compile check: **0 errors on the first try**. Release build ~12 min (deps cached from
+      earlier attempts), peak swap ~4.9 GB on 16 GB RAM. Signature valid, custom icon in place,
+      `~/.warp` copied to `~/.warp-oss`, app launched with no panics in `~/Library/Logs/warp-oss.log`.
+- [ ] **Still to eyeball:** the cursor trail and per-pane images in daily use (§7, §8 "How to test")
+- [ ] (old note) Build day 1 used to mean: `./build.sh`. Under the hood it installs the Metal toolchain, first build with `script/chetan/run`, fix
       whatever breaks (§5), then test both features by hand (§7, §8 "How to test")
 - [ ] Later: decide whether to also propose either feature upstream (needs his own hand-written spec, see §10)
 
@@ -102,6 +108,11 @@ Checked 6 Dec 2026:
 ---
 
 ## 5. Build day: step by step (NOT done yet)
+
+Build-day lessons (6 Dec): cargo's built-in git client stalled on Warp's ~20 git dependencies
+("transfer too slow"), so build.sh sets `CARGO_NET_GIT_FETCH_WITH_CLI=true`. Warp's full
+bootstrap would install Docker, gcloud, PowerShell etc., so build.sh installs only cargo-bundle
+(+ protoc if missing). The first `cargo` run auto-installs Rust 1.100.1 (expected).
 
 **Short version: run `./build.sh`** (or `./build.sh --debug` while fixing compile errors).
 It does everything below automatically, in this order:
@@ -321,6 +332,20 @@ Version A, as planned above, with these specifics:
 - Coordinate spaces: if the trail appears mirrored vertically or offset, check that
   `scene.cursor()` is window-relative logical px and that `position.xy` in the fragment
   shader is y-down device px (it should be in Metal).
+
+## 7b. Feature: hotkey window slide (added 6 Dec)
+
+Warp's hotkey window just appeared and disappeared. Ghostty's quick terminal slides. Now the
+fork's hotkey window (`WarpPanel`, only used for `WindowStyle::Pin`) slides in from the screen
+edge it's pinned to over 0.2 s (ease-out) and back out (ease-in) before `orderOut`.
+- All in `crates/warpui/src/platform/mac/objc/window.m`: `hotkey_slide_*` helpers,
+  `WarpPanel.sliding` / `slideHomeFrame`, a `constrainFrameRect:` override that stops AppKit
+  clamping the frame only while sliding, and hooks in `positionPinnedPanel`,
+  `show_window_and_focus_app` and `hide_window`.
+- A generation counter means pressing the hotkey mid-animation can't leave the window hidden.
+- Respects macOS "Reduce motion" (no slide).
+- Considered and **not** done: double-Esc to hide. Chetan decided against it; it would also fire
+  when mashing Esc in vim inside the drop-down.
 
 ### Version B (only if going upstream)
 User-loadable GLSL files like Ghostty: translate GLSL → MSL/WGSL at runtime
