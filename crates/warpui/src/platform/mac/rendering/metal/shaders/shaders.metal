@@ -400,3 +400,78 @@ fragment float4 glyph_fragment_shader(
     color.a *= saturate(in.fade_alpha);
     return color;
 }
+
+// ---------------------------------------------------------------------------
+// Cursor trail post-processing pass (chetan fork).
+//
+// The frame is first drawn into an offscreen texture; this pass copies it to
+// the screen and, for a short moment after the cursor jumps, paints a tapered
+// streak from the old cursor position to the new one (like Ghostty's
+// cursor_trail.glsl). Colors in the texture are premultiplied by alpha.
+// ---------------------------------------------------------------------------
+
+constant float TRAIL_DURATION = 0.18;                       // seconds
+constant float3 TRAIL_COLOR = float3(0.796, 0.651, 0.969);  // Catppuccin mauve #cba6f7
+constant float TRAIL_OPACITY = 0.6;
+
+struct PostFragmentData
+{
+    float4 position [[position]];
+};
+
+vertex PostFragmentData
+post_vertex_shader(uint vertex_id [[vertex_id]])
+{
+    // A single triangle large enough to cover the whole screen.
+    float2 corner = float2(float((vertex_id << 1) & 2), float(vertex_id & 2));
+    PostFragmentData out;
+    out.position = float4(corner * 2.0 - 1.0, 0.0, 1.0);
+    return out;
+}
+
+float2 cursor_center(float x, float y, float w, float h)
+{
+    return float2(x + w * 0.5, y + h * 0.5);
+}
+
+fragment float4
+post_fragment_shader(PostFragmentData in [[stage_in]],
+                     texture2d<float, access::read> frame [[texture(0)]],
+                     constant PostUniforms *uniforms [[buffer(0)]])
+{
+    float2 pixel = in.position.xy;  // device pixels, y down, same space as the uniforms
+    float4 color = frame.read(uint2(pixel));
+
+    float age = uniforms->age;
+    if (age < 0.0 || age > TRAIL_DURATION) {
+        return color;
+    }
+
+    float2 from = cursor_center(uniforms->prev_x, uniforms->prev_y, uniforms->prev_w, uniforms->prev_h);
+    float2 to = cursor_center(uniforms->cursor_x, uniforms->cursor_y, uniforms->cursor_w, uniforms->cursor_h);
+    float cursor_height = uniforms->cursor_h;
+    // Typing moves the cursor one cell at a time; only real jumps get a trail.
+    if (distance(from, to) < cursor_height * 1.5) {
+        return color;
+    }
+
+    // Closest point on the segment from -> to; t is 0 at the old spot, 1 at the new one.
+    float2 pa = pixel - from;
+    float2 ba = to - from;
+    float t = clamp(dot(pa, ba) / max(dot(ba, ba), EPSILON), 0.0, 1.0);
+    float dist = length(pa - ba * t);
+
+    float progress = age / TRAIL_DURATION;
+    if (t < progress) {
+        return color;  // the tail shrinks towards the cursor as time passes
+    }
+
+    float width = cursor_height * 0.45 * t;  // thin where it came from, thick where it lands
+    float inside = 1.0 - smoothstep(width - 1.0, width + 1.0, dist);
+    float alpha = inside * (1.0 - progress) * TRAIL_OPACITY;
+
+    // Premultiplied "over": trail on top of the existing pixel.
+    color.rgb = TRAIL_COLOR * alpha + color.rgb * (1.0 - alpha);
+    color.a = alpha + color.a * (1.0 - alpha);
+    return color;
+}

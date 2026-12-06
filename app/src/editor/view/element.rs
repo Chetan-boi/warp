@@ -853,6 +853,16 @@ impl EditorElement {
                 .with_background(cursor.color)
                 .with_corner_radius(CornerRadius::with_all(cursor_corner_radius));
 
+            // chetan fork: report our own (local) cursor to the renderer for the
+            // cursor trail shader. Uses the full cursor height so a beam cursor's
+            // trail is as tall as the text, not 2px wide.
+            if is_local {
+                ctx.scene.set_cursor(RectF::new(
+                    cursor.origin,
+                    vec2f(cursor_width, cursor_height),
+                ));
+            }
+
             // Draw cursor avatars for remote selections
             if !is_local
                 && let Some(drawable_selections_data) =

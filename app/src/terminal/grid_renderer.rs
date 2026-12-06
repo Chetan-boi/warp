@@ -2443,6 +2443,16 @@ pub fn render_cursor(
         RectF::new(cursor_top_origin, cursor_block_size),
     );
 
+    // chetan fork: tell the renderer where the cursor is, for the cursor trail
+    // shader. Unfocused panes draw a hollow block, so those are skipped.
+    if !matches!(
+        cursor_style.shape,
+        CursorShape::Hidden | CursorShape::HollowBlock
+    ) {
+        ctx.scene
+            .set_cursor(RectF::new(cursor_top_origin, cursor_block_size));
+    }
+
     let thickness =
         CURSOR_THICKNESS_SCALE_FACTOR * grid_render_params.cell_size.x().round().max(1.);
     match cursor_style.shape {

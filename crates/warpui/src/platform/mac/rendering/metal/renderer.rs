@@ -4,7 +4,8 @@ use std::fs::File;
 use std::io::Write;
 use std::mem;
 use std::ptr::NonNull;
-use std::sync::Once;
+use std::sync::{LazyLock, Once};
+use std::time::Instant;
 
 use dispatch2::DispatchData;
 use objc2::rc::Retained;
@@ -15,8 +16,8 @@ use objc2_metal::{
     MTLCommandEncoder, MTLCommandQueue, MTLDevice, MTLDrawable, MTLFunction, MTLIndexType,
     MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion,
     MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
-    MTLRenderPipelineState, MTLResourceOptions, MTLScissorRect, MTLSize, MTLStoreAction,
-    MTLTexture, MTLTextureDescriptor, MTLViewport,
+    MTLRenderPipelineState, MTLResourceOptions, MTLScissorRect, MTLSize, MTLStorageMode,
+    MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage, MTLViewport,
 };
 use objc2_quartz_core::CAMetalDrawable;
 use pathfinder_color::{ColorF, ColorU};
@@ -47,15 +48,18 @@ struct RenderPass<'a> {
 }
 
 impl<'a> RenderPass<'a> {
+    /// Starts a pass that renders into `target`, which is either the drawable's own texture or
+    /// the offscreen texture used by the cursor trail post-processing pass.
     fn new(
         command_queue: &ProtocolObject<dyn MTLCommandQueue>,
         drawable: &'a ProtocolObject<dyn CAMetalDrawable>,
+        target: &ProtocolObject<dyn MTLTexture>,
     ) -> Self {
         let buffer = command_queue
             .commandBuffer()
             .expect("command queue should always vend a command buffer");
         let encoder = buffer
-            .renderCommandEncoderWithDescriptor(&Self::create_descriptor(drawable))
+            .renderCommandEncoderWithDescriptor(&Self::create_descriptor(target))
             .expect("command buffer should always vend a render command encoder");
         Self {
             drawable,
@@ -104,15 +108,25 @@ impl<'a> RenderPass<'a> {
         capture
     }
 
-    /// Creates a descriptor for a pass that renders into the provided drawable.
+    /// Ends the current encoder and starts a new one, on the same command buffer, that renders
+    /// into the drawable.
+    fn begin_drawable_pass(&mut self) {
+        self.encoder.endEncoding();
+        self.encoder = self
+            .buffer
+            .renderCommandEncoderWithDescriptor(&Self::create_descriptor(&self.drawable.texture()))
+            .expect("command buffer should always vend a render command encoder");
+    }
+
+    /// Creates a descriptor for a pass that renders into the provided texture.
     fn create_descriptor(
-        drawable: &ProtocolObject<dyn CAMetalDrawable>,
+        texture: &ProtocolObject<dyn MTLTexture>,
     ) -> Retained<MTLRenderPassDescriptor> {
         let descriptor = MTLRenderPassDescriptor::new();
 
-        // SAFETY: index 0 is always a valid color attachment slot for a CAMetalLayer's drawable.
+        // SAFETY: index 0 is always a valid color attachment slot for a render pass.
         let color_attachment = unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(0) };
-        color_attachment.setTexture(Some(&drawable.texture()));
+        color_attachment.setTexture(Some(texture));
         color_attachment.setLoadAction(MTLLoadAction::Clear);
         color_attachment.setStoreAction(MTLStoreAction::Store);
         color_attachment.setClearColor(MTLClearColor {
@@ -145,13 +159,104 @@ struct Resources {
     quad_indices: Retained<ProtocolObject<dyn MTLBuffer>>,
     glyph_cache: GlyphCache<Retained<ProtocolObject<dyn MTLTexture>>>,
     texture_cache: TextureCache<Retained<ProtocolObject<dyn MTLTexture>>>,
+    post_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    /// Offscreen texture the frame is drawn into while the cursor trail is animating.
+    post_target: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
 }
+
+impl Resources {
+    /// Returns the offscreen post-processing target, (re)creating it when the drawable's size or
+    /// pixel format no longer matches.
+    fn post_target(&mut self, ctx: &MetalDrawContext) -> Retained<ProtocolObject<dyn MTLTexture>> {
+        let drawable_texture = ctx.drawable.texture();
+        let width = drawable_texture.width();
+        let height = drawable_texture.height();
+        let format = drawable_texture.pixelFormat();
+        let reusable = self.post_target.as_ref().is_some_and(|target| {
+            target.width() == width && target.height() == height && target.pixelFormat() == format
+        });
+        if !reusable {
+            let descriptor = MTLTextureDescriptor::new();
+            descriptor.setPixelFormat(format);
+            // SAFETY: the size matches the drawable, which Metal already created.
+            unsafe {
+                descriptor.setWidth(width);
+                descriptor.setHeight(height);
+                descriptor.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
+                descriptor.setStorageMode(MTLStorageMode::Private);
+            }
+            self.post_target = Some(
+                ctx.device
+                    .newTextureWithDescriptor(&descriptor)
+                    .expect("device should create the post-processing target"),
+            );
+        }
+        self.post_target
+            .clone()
+            .expect("post-processing target was just created")
+    }
+}
+
+/// Recent cursor positions, in device pixels, for the cursor trail post-processing pass.
+#[derive(Default)]
+struct CursorTrail {
+    current: Option<RectF>,
+    previous: Option<RectF>,
+    moved_at: Option<Instant>,
+    /// Whether the last rendered frame showed the trail, so one more frame is needed to clear it.
+    drew_last_frame: bool,
+}
+
+impl CursorTrail {
+    /// Must match `TRAIL_DURATION` in shaders.metal.
+    const DURATION_SECS: f32 = 0.18;
+
+    fn update(&mut self, cursor: Option<RectF>, now: Instant) {
+        // Frames where the cursor is blinked off report no cursor; that is not a move.
+        let Some(cursor) = cursor else {
+            return;
+        };
+        if self.current == Some(cursor) {
+            return;
+        }
+        self.previous = self.current.replace(cursor);
+        self.moved_at = Some(now);
+    }
+
+    /// Seconds since the cursor moved, while the trail is still visible.
+    fn age(&self, now: Instant) -> Option<f32> {
+        self.previous?;
+        let age = now.duration_since(self.moved_at?).as_secs_f32();
+        (age <= Self::DURATION_SECS).then_some(age)
+    }
+
+    fn uniforms(&self, age: f32) -> shader::PostUniforms {
+        let current = self.current.unwrap_or_default();
+        let previous = self.previous.unwrap_or_default();
+        shader::PostUniforms {
+            age,
+            cursor_x: current.origin_x(),
+            cursor_y: current.origin_y(),
+            cursor_w: current.width(),
+            cursor_h: current.height(),
+            prev_x: previous.origin_x(),
+            prev_y: previous.origin_y(),
+            prev_w: previous.width(),
+            prev_h: previous.height(),
+        }
+    }
+}
+
+/// Set `WARP_DISABLE_CURSOR_TRAIL=1` to turn the cursor trail off without rebuilding.
+static CURSOR_TRAIL_ENABLED: LazyLock<bool> =
+    LazyLock::new(|| std::env::var_os("WARP_DISABLE_CURSOR_TRAIL").is_none());
 
 /// A structure that manages rendering scenes using a particular hardware
 /// device.
 pub struct Renderer {
     resources: Resources,
     command_queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    cursor_trail: CursorTrail,
 }
 
 impl Renderer {
@@ -222,6 +327,25 @@ impl Renderer {
             .newRenderPipelineStateWithDescriptor_error(&glyph_pipeline)
             .unwrap();
 
+        let post_vertex_shader = library
+            .newFunctionWithName(&NSString::from_str("post_vertex_shader"))
+            .unwrap();
+        let post_fragment_shader = library
+            .newFunctionWithName(&NSString::from_str("post_fragment_shader"))
+            .unwrap();
+        let post_pipeline = MTLRenderPipelineDescriptor::new();
+        post_pipeline.setLabel(Some(&NSString::from_str("CursorTrail")));
+        post_pipeline.setVertexFunction(Some(&post_vertex_shader));
+        post_pipeline.setFragmentFunction(Some(&post_fragment_shader));
+        // SAFETY: index 0 is always a valid color attachment slot for a render pipeline.
+        let post_attachment =
+            unsafe { post_pipeline.colorAttachments().objectAtIndexedSubscript(0) };
+        // Blending stays off: this pass overwrites every pixel of the drawable.
+        post_attachment.setPixelFormat(color_pixel_format);
+        let post_pipeline_state = device
+            .newRenderPipelineStateWithDescriptor_error(&post_pipeline)
+            .unwrap();
+
         let quad_vertices = new_metal_buffer(
             device,
             &[
@@ -250,10 +374,13 @@ impl Renderer {
                 quad_indices,
                 glyph_cache,
                 texture_cache: TextureCache::new(),
+                post_pipeline_state,
+                post_target: None,
             },
             command_queue: device
                 .newCommandQueue()
                 .expect("device should always vend a command queue"),
+            cursor_trail: CursorTrail::default(),
         }
     }
 
@@ -293,9 +420,52 @@ impl Renderer {
             .glyph_cache
             .update_config(&scene.rendering_config().glyphs);
 
-        let render_pass = RenderPass::new(&self.command_queue, ctx.drawable);
+        let now = Instant::now();
+        let cursor = scene.cursor().map(|rect| rect * scene.scale_factor());
+        self.cursor_trail.update(cursor, now);
+        let trail_age = self.cursor_trail.age(now).filter(|_| *CURSOR_TRAIL_ENABLED);
+        self.cursor_trail.drew_last_frame = trail_age.is_some();
 
+        let Some(trail_age) = trail_age else {
+            let drawable_texture = ctx.drawable.texture();
+            let render_pass = RenderPass::new(&self.command_queue, ctx.drawable, &drawable_texture);
+            Frame::new(scene, &render_pass.encoder, &mut self.resources, ctx).draw();
+            return render_pass.finish_with_capture(
+                ctx.drawable_size,
+                should_capture,
+                presents_with_transaction,
+            );
+        };
+
+        // Draw the frame offscreen, then copy it to the drawable with the trail on top.
+        let target = self.resources.post_target(ctx);
+        let mut render_pass = RenderPass::new(&self.command_queue, ctx.drawable, &target);
         Frame::new(scene, &render_pass.encoder, &mut self.resources, ctx).draw();
+
+        render_pass.begin_drawable_pass();
+        let encoder = &render_pass.encoder;
+        encoder.setViewport(MTLViewport {
+            originX: 0.0,
+            originY: 0.0,
+            width: ctx.drawable_size.x() as f64,
+            height: ctx.drawable_size.y() as f64,
+            znear: 0.0,
+            zfar: 1.0,
+        });
+        encoder.setRenderPipelineState(&self.resources.post_pipeline_state);
+        let uniforms = self.cursor_trail.uniforms(trail_age);
+        let uniforms_ptr = NonNull::from(&uniforms).cast::<c_void>();
+        // SAFETY: `target` and `uniforms` outlive this encoded draw call, and the texture/buffer
+        // indices and byte size match `post_fragment_shader`'s bindings.
+        unsafe {
+            encoder.setFragmentTexture_atIndex(Some(&*target), 0);
+            encoder.setFragmentBytes_length_atIndex(
+                uniforms_ptr,
+                mem::size_of::<shader::PostUniforms>(),
+                0,
+            );
+            encoder.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::Triangle, 0, 3);
+        }
 
         render_pass.finish_with_capture(
             ctx.drawable_size,
@@ -1096,6 +1266,12 @@ impl super::super::Renderer for Renderer {
         let captured = Self::render(self, scene, ctx, should_capture, presents_with_transaction);
         if let (Some(frame), Some(callback)) = (captured, capture_callback) {
             callback(frame);
+        }
+
+        // Warp only redraws when something changes, so keep frames coming until the trail
+        // has faded out (including one last frame without it).
+        if self.cursor_trail.drew_last_frame {
+            window.redisplay_current_scene();
         }
     }
 

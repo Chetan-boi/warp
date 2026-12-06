@@ -114,13 +114,13 @@ use warpui::clipboard::ClipboardContent;
 #[cfg(target_family = "wasm")]
 use warpui::elements::Percentage;
 use warpui::elements::{
-    Align, Border, CacheOption, ChildAnchor, ChildView, Clipped, ConstrainedBox, Container,
-    CornerRadius, CrossAxisAlignment, Dismiss, DispatchEventResult, DragAxis, Draggable,
-    DraggableState, DropTarget, Element, Empty, EventHandler, Expanded, Fill as ElementFill, Flex,
-    Highlight, Hoverable, Icon as WarpUiIcon, Image, MainAxisAlignment, MainAxisSize,
-    MouseInBehavior, MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement,
-    ParentOffsetBounds, PositionedElementAnchor, PositionedElementOffsetBounds, Radius, Rect,
-    SavePosition, Shrinkable, SizeConstraintCondition, SizeConstraintSwitch, Stack, Text,
+    Align, Border, ChildAnchor, ChildView, Clipped, ConstrainedBox, Container, CornerRadius,
+    CrossAxisAlignment, Dismiss, DispatchEventResult, DragAxis, Draggable, DraggableState,
+    DropTarget, Element, Empty, EventHandler, Expanded, Fill as ElementFill, Flex, Highlight,
+    Hoverable, Icon as WarpUiIcon, MainAxisAlignment, MainAxisSize, MouseInBehavior,
+    MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds,
+    PositionedElementAnchor, PositionedElementOffsetBounds, Radius, Rect, SavePosition, Shrinkable,
+    SizeConstraintCondition, SizeConstraintSwitch, Stack, Text,
 };
 use warpui::event::KeyState;
 use warpui::fonts::{Properties, Weight};
@@ -1091,6 +1091,7 @@ pub struct Workspace {
     import_modal: ViewHandle<ImportModal>,
     theme_chooser_view: ViewHandle<ThemeChooser>,
     previous_theme: Option<ThemeKind>,
+    #[allow(dead_code)] // Unused while pane views draw the background image.
     background_image_animation_start_time: Instant,
     reward_modal: ViewHandle<Modal<RewardView>>,
     reward_modal_pending: Option<RewardKind>,
@@ -28037,23 +28038,14 @@ impl View for Workspace {
             .effective_opacity(self.window_id, app);
 
         match theme.background_image() {
-            Some(img) => {
-                let opacity_ratio = background_opacity as f32 / 100.;
+            // Each pane draws its own copy of the image (see `with_pane_background_image` in
+            // pane_group/pane/view), so the rest of the window just gets the theme background.
+            Some(_) => {
                 stack.add_child(
-                    Shrinkable::new(
-                        1.,
-                        Image::new(img.source(), CacheOption::Original)
-                            .cover()
-                            .with_opacity(opacity_ratio)
-                            .with_corner_radius(window_corner_radius)
-                            .enable_animation_with_start_time(
-                                self.background_image_animation_start_time,
-                            )
-                            .finish(),
-                    )
-                    .finish(),
+                    workspace
+                        .with_background(theme.background().with_opacity(background_opacity))
+                        .finish(),
                 );
-                stack.add_child(workspace.finish());
             }
             _ => {
                 stack.add_child(

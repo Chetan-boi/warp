@@ -49,4 +49,19 @@ typedef struct {
   int is_emoji;
 } PerGlyphUniforms;
 
+// Cursor trail post-processing pass (chetan fork). Plain floats rather than
+// vector types so bindgen maps them 1:1 to f32 fields. Rects are in device
+// pixels with y pointing down: x, y = top-left corner; w, h = size.
+typedef struct {
+  float age;
+  float cursor_x;
+  float cursor_y;
+  float cursor_w;
+  float cursor_h;
+  float prev_x;
+  float prev_y;
+  float prev_w;
+  float prev_h;
+} PostUniforms;
+
 #endif // shader_types_h

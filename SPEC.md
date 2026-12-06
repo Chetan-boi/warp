@@ -32,9 +32,10 @@ Rules Chetan set:
 - [x] Git LFS disabled for this repo only (see §6). Checkout is complete.
 - [x] AI switched off (§3). No code deleted.
 - [x] macOS-only: investigated, nothing worth deleting (§4)
-- [ ] **Build day 1:** first build with `script/chetan/run` and fix whatever breaks (§5)
-- [ ] Cursor trail shader in Metal (§7)
-- [ ] Per-pane background image (§8)
+- [x] Cursor trail shader in Metal: **code written 6 Dec, never compiled** (§7)
+- [x] Per-pane background image: **code written 6 Dec, never compiled** (§8)
+- [ ] **Build day 1:** install the Metal toolchain, first build with `script/chetan/run`, fix
+      whatever breaks (§5), then test both features by hand (§7, §8 "How to test")
 - [ ] Later: decide whether to also propose either feature upstream (needs his own hand-written spec, see §10)
 
 ---
@@ -100,10 +101,14 @@ Checked 6 Dec 2026:
 
 ## 5. Build day: step by step (NOT done yet)
 
-Machine facts (6 Dec 2026): full Xcode is installed and `xcrun --find metal`
-works, which is needed because `crates/warpui/build.rs` compiles
-`shaders.metal` with `xcrun metal`. `cargo-bundle` is **not** installed.
+Machine facts (6 Dec 2026): full Xcode is installed, but its **Metal toolchain is
+not**. `xcrun metal` fails with "missing Metal Toolchain" (newer Xcode downloads it
+separately). `crates/warpui/build.rs` compiles `shaders.metal` with `xcrun metal`, so
+the build will fail without it. `cargo-bundle` is **not** installed.
 
+0. Install the Metal toolchain: `xcodebuild -downloadComponent MetalToolchain`.
+   Then check the shaders compile on their own (fast, no cargo):
+   `xcrun -sdk macosx metal -c -I crates/warpui/src/platform/mac/rendering/metal/shaders crates/warpui/src/platform/mac/rendering/metal/shaders/shaders.metal -o /tmp/shaders.air`
 1. `cd ~/Projects/.Others/Warp`. `rust-toolchain.toml` pins **1.100.1**, so the
    first `cargo` command downloads that toolchain (~1.5 GB). Expected.
 2. Bootstrap, *without* the AI skills:
@@ -233,6 +238,58 @@ fragment float4 post_fragment(PostOut in [[stage_in]],
 }
 ```
 
+### What was implemented (6 Dec 2026, not compiled yet)
+Version A, as planned above, with these specifics:
+- `Scene` (`crates/warpui_core/src/scene.rs`) gained `cursor: Option<RectF>` plus
+  `set_cursor()` / `cursor()`. Logical px; the last call in a frame wins.
+- Cursor painters call `scene.set_cursor(...)`:
+  - terminal grid `render_cursor` (`app/src/terminal/grid_renderer.rs`): skips `Hidden` and
+    `HollowBlock`, which is what unfocused panes draw
+  - input editor `draw_cursors` (`app/src/editor/view/element.rs`): local cursor only, full
+    text height so a 2px beam still gets a proper trail
+  - rich editor `draw_and_save_cursor` (`crates/editor/src/render/element/paint.rs`): only
+    when cursors are visible
+- Metal (`crates/warpui/src/platform/mac/rendering/metal/renderer.rs`):
+  - `CursorTrail` keeps current/previous rect (device px) and when it moved. A frame with
+    no cursor (blink off) is not a move.
+  - While the trail is visible (0.18 s), the frame is drawn into `Resources::post_target`
+    (offscreen BGRA texture, rebuilt on resize), then `RenderPass::begin_drawable_pass`
+    starts a second encoder on the same command buffer that draws one fullscreen
+    triangle with `post_fragment_shader`. Otherwise rendering is exactly as upstream,
+    with no extra cost.
+  - `PostUniforms` (plain floats, `shader_types.h`, allowlisted in `build.rs`) carries the
+    trail's age and both rects.
+  - Warp only redraws on change, so after a trail frame the renderer calls the new
+    `WindowState::redisplay_current_scene()` (`platform/mac/window.rs`). That redraws the
+    **same** scene without rebuilding the UI, until one clean frame after the trail ends.
+- Shader: `post_vertex_shader` / `post_fragment_shader` at the end of `shaders.metal`.
+  Colors are premultiplied, so the trail is composited with a premultiplied "over".
+- **Kill switch:** env var `WARP_DISABLE_CURSOR_TRAIL=1`. An app opened from Finder doesn't
+  see shell env vars, so use `launchctl setenv WARP_DISABLE_CURSOR_TRAIL 1`, then relaunch
+  (`launchctl unsetenv …` to undo).
+- Tuning: `TRAIL_DURATION`, `TRAIL_COLOR`, `TRAIL_OPACITY` at the top of the shader block.
+  If you change the duration, also change `CursorTrail::DURATION_SECS`.
+
+### How to test (build day)
+1. Type normally: no trail (moves under 1.5× cursor height are ignored).
+2. `clear`, Ctrl+L, clicking far away, `cd` with long output: a mauve streak from the old to
+   the new cursor spot that fades in ~0.18 s.
+3. Split panes, switch focus between them: a trail between panes. Unfocused panes
+   (hollow cursor) never trail.
+4. `nvim`, `gg` / `G`: a trail (alt-screen cursor goes through `render_cursor` too).
+5. Resize the window during a trail: no crash, offscreen texture rebuilt.
+6. Watch GPU in Activity Monitor while idle: should be ~0. Extra frames only happen
+   for 0.18 s after a jump.
+
+### Things most likely to break on the first compile
+- objc2-metal method names / safety: `drawPrimitives_vertexStart_vertexCount`,
+  `width()`, `height()`, `pixelFormat()` on `ProtocolObject<dyn MTLTexture>`. Names were
+  copied from the objc2 style used elsewhere in the file but not checked by a compiler.
+- bindgen output for `PostUniforms` (expected: nine `f32` fields, no padding).
+- Coordinate spaces: if the trail appears mirrored vertically or offset, check that
+  `scene.cursor()` is window-relative logical px and that `position.xy` in the fragment
+  shader is y-down device px (it should be in Metal).
+
 ### Version B (only if going upstream)
 User-loadable GLSL files like Ghostty: translate GLSL → MSL/WGSL at runtime
 (e.g. with naga), a setting to pick the file, error handling for broken
@@ -267,7 +324,30 @@ shaders, both renderers. Days of work, and goes through #7959's spec process.
    overlay (`:26963,26974`) so they don't stack twice. Areas outside panes
    (tab bar, side panels) get a plain fill instead.
 3. Ideally behind a setting ("background image: per window / per pane"),
-   default per pane in this fork.
+   default per pane in this fork. **Not done:** per-pane is unconditional for now.
+
+### What was implemented (6 Dec 2026, not compiled yet)
+- `app/src/pane_group/pane/view/mod.rs`: new `with_pane_background_image(container, app)`
+  wraps each pane in a `Stack`: the theme image (`cover`, inside `Clipped`, because cover
+  overflows its box and would bleed into neighbouring panes), then the pane content with
+  the darkening overlay as its background (same formula as
+  `workspace::util::get_terminal_background_fill`). The window-opacity setting is read
+  directly because on macOS it never depends on the window
+  (`BackgroundOpacity::effective_opacity` only differs on Windows).
+- `app/src/workspace/view.rs`: when a theme has an image, the window now gets a plain
+  `theme.background()` fill instead of the image. Unused imports `Image` and `CacheOption`
+  were removed. `background_image_animation_start_time` is kept but marked
+  `#[allow(dead_code)]`, so animated (GIF) backgrounds no longer animate. Acceptable for
+  now; to restore it, pass the start time down to panes.
+- The panels-level overlay at `view.rs` (`get_terminal_background_fill`) is unchanged. It now
+  sits over the plain fill, outside panes, which only darkens non-pane areas slightly.
+
+### How to test (build day)
+1. Theme with an image (yours: `wallpaperflare.com_wallpaper.yaml`): one pane looks like before.
+2. Split right / down: each pane shows the **whole** image fitted to that pane, with nothing
+   bleeding across the divider.
+3. Tab bar and side panels: plain dark background, no image.
+4. Theme without an image: unchanged.
 
 ---
 
@@ -281,9 +361,25 @@ shaders, both renderers. Days of work, and goes through #7959's spec process.
 | `script/chetan/run` | new | macOS-only, AI-free build launcher |
 | `app/src/settings/ai.rs` | `is_any_ai_enabled` default `true` → `false` | master AI switch off |
 | `app/src/settings/ai_tests.rs` | one assert flipped | keep the test suite green |
+| `crates/warpui_core/src/scene.rs` | `cursor` field + `set_cursor` / `cursor` | cursor trail |
+| `app/src/terminal/grid_renderer.rs` | report focused cursor | cursor trail |
+| `app/src/editor/view/element.rs` | report local cursor | cursor trail |
+| `crates/editor/src/render/element/paint.rs` | report cursor | cursor trail |
+| `crates/warpui/src/platform/mac/rendering/metal/renderer.rs` | offscreen target, `CursorTrail`, post pass | cursor trail |
+| `crates/warpui/src/platform/mac/rendering/metal/shaders/shaders.metal` | post vertex/fragment shaders | cursor trail |
+| `crates/warpui/src/platform/mac/rendering/metal/shaders/shader_types.h` | `PostUniforms` | cursor trail |
+| `crates/warpui/build.rs` | bindgen allowlist `PostUniforms` | cursor trail |
+| `crates/warpui/src/platform/mac/window.rs` | `redisplay_current_scene()` | keep the trail animating |
+| `app/src/pane_group/pane/view/mod.rs` | `with_pane_background_image` | per-pane image |
+| `app/src/workspace/view.rs` | window image → plain fill, imports | per-pane image |
 | `.git/config` (local only, not committed) | `filter.lfs.*` emptied | no git-lfs needed |
 
-Only the two `.rs` edits touch upstream files, so pulling upstream should rarely conflict.
+The feature work touches 11 upstream files, mostly small additive edits. The renderer is the
+one most likely to conflict when rebasing on upstream.
+
+Checks done without building (6 Dec): every changed `.rs` file parses and is formatted
+(`rustfmt +stable --edition 2024`, run with `RUSTUP_AUTO_INSTALL=0` so no toolchain download),
+and every API used was matched against existing call sites in the repo. Nothing was compiled.
 
 ---
 

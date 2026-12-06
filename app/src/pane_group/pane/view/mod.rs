@@ -10,8 +10,8 @@ pub use header_content::{
 use pathfinder_geometry::rect::RectF;
 use warp_core::ui::appearance::Appearance;
 use warpui::elements::{
-    Border, ConstrainedBox, Container, DropTarget, DropTargetData, Flex, MainAxisSize,
-    ParentElement, SavePosition, Shrinkable,
+    Border, CacheOption, Clipped, ConstrainedBox, Container, DropTarget, DropTargetData, Flex,
+    Image, MainAxisSize, ParentElement, SavePosition, Shrinkable, Stack,
 };
 use warpui::keymap::EditableBinding;
 use warpui::presenter::ChildView;
@@ -29,6 +29,7 @@ use crate::pane_group::{Direction, SplitPaneState, TabBarHoverIndex};
 use crate::server::telemetry::SharingDialogSource;
 use crate::settings::{PaneSettings, PaneSettingsChangedEvent};
 use crate::util::bindings::CustomAction;
+use crate::window_settings::WindowSettings;
 
 const HAS_SHARED_OBJECT_CONTEXT_KEY: &str = "PaneView_HasSharedObject";
 
@@ -442,7 +443,11 @@ impl<P: BackingView> View for PaneView<P> {
         }
 
         SavePosition::new(
-            DropTarget::new(container.finish(), PaneDropTargetData { id: self.pane_id }).finish(),
+            DropTarget::new(
+                with_pane_background_image(container, app),
+                PaneDropTargetData { id: self.pane_id },
+            )
+            .finish(),
             &self.pane_id.position_id(),
         )
         .finish()
@@ -487,4 +492,35 @@ impl DropTargetData for PaneDropTargetData {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
+}
+
+/// Draws the theme's background image behind one pane, cover-fitted and clipped to the pane, under
+/// the same darkening overlay the workspace uses (see `workspace::util::get_terminal_background_fill`).
+/// Each split pane gets its own copy of the image, like Ghostty, instead of one image spanning the
+/// window. On macOS the window opacity setting never depends on the window, so the raw setting is
+/// read here.
+fn with_pane_background_image(container: Container, app: &AppContext) -> Box<dyn Element> {
+    let theme = Appearance::as_ref(app).theme();
+    let Some(img) = theme.background_image() else {
+        return container.finish();
+    };
+    let opacity_ratio = *WindowSettings::as_ref(app).background_opacity as f32 / 100.;
+    let overlay_opacity = ((100 - img.opacity) as f32 * opacity_ratio) as u8;
+
+    let mut stack = Stack::new();
+    stack.add_child(
+        Clipped::new(
+            Image::new(img.source(), CacheOption::Original)
+                .cover()
+                .with_opacity(opacity_ratio)
+                .finish(),
+        )
+        .finish(),
+    );
+    stack.add_child(
+        container
+            .with_background(theme.background().with_opacity(overlay_opacity))
+            .finish(),
+    );
+    stack.finish()
 }

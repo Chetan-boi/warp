@@ -1077,6 +1077,14 @@ impl WindowState {
         vec2f(view_frame.size.width as f32, view_frame.size.height as f32)
     }
 
+    /// Draws the current scene again on the next display refresh, without rebuilding it.
+    /// Lets the renderer animate GPU-only effects (the cursor trail) cheaply.
+    pub fn redisplay_current_scene(&self) {
+        // `setNeedsDisplayAsync` is a custom WarpWindow selector.
+        // SAFETY: messaging a valid window.
+        let _: () = unsafe { msg_send![self.window(), setNeedsDisplayAsync] };
+    }
+
     /// Returns the physical (resolution-aware) size of the current window.
     pub fn physical_size(&self) -> Vector2F {
         self.logical_size() * self.backing_scale_factor() as f32

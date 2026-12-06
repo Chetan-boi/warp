@@ -316,6 +316,10 @@ impl<'a, 'b> RenderContext<'a, 'b> {
                 .draw_rect_with_hit_recording(bounds)
                 .with_background(styles.cursor_fill)
                 .with_corner_radius(CornerRadius::with_all(cursor_corner_radius));
+            // chetan fork: report the cursor for the cursor trail shader.
+            self.paint
+                .scene
+                .set_cursor(RectF::new(cursor_origin, vec2f(cursor_size.x(), height)));
         }
 
         // The cursor should only exist at one location, so we can save it here.

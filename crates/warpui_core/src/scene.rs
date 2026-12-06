@@ -21,6 +21,10 @@ pub struct Scene {
     active_layer_index_stack: Vec1<ZIndex>,
     layers: Vec1<Layer>,
     overlay_layers: Vec<Layer>,
+    /// chetan fork: where the focused text cursor was drawn this frame, in
+    /// logical (unscaled) window coordinates. The Metal renderer uses it for the
+    /// cursor trail post-processing shader. `None` if no focused cursor.
+    cursor: Option<RectF>,
     #[cfg(debug_assertions)]
     /// Custom panic location, set with [`Scene::set_location_for_panic_logging`]
     panic_location: Option<&'static std::panic::Location<'static>>,
@@ -375,6 +379,7 @@ impl Scene {
             active_layer_index_stack: vec1![ZIndex::Normal(0)],
             layers: vec1![Layer::default()],
             overlay_layers: Vec::new(),
+            cursor: None,
             #[cfg(debug_assertions)]
             panic_location: None,
         }
@@ -662,6 +667,17 @@ impl Scene {
     #[cfg(test)]
     pub fn layer_count(&self) -> usize {
         self.layers.len() + self.overlay_layers.len()
+    }
+
+    /// chetan fork: record the focused text cursor's rect for this frame
+    /// (logical window coordinates). The last call in a frame wins.
+    pub fn set_cursor(&mut self, rect: RectF) {
+        self.cursor = Some(rect);
+    }
+
+    /// chetan fork: the focused text cursor drawn this frame, if any.
+    pub fn cursor(&self) -> Option<RectF> {
+        self.cursor
     }
 
     pub fn scale_factor(&self) -> f32 {
