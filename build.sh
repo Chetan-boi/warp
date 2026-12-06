@@ -10,10 +10,12 @@
 #   1. Metal toolchain  - installs it if missing (Xcode downloads it separately)
 #   2. Shader check     - compiles shaders.metal on its own, so shader errors show up in
 #                         seconds instead of after a long Rust build
-#   3. Bootstrap        - first run only: Warp's setup script, minus the AI agent skills
+#   3. Build tools      - first run only: cargo-bundle (+ protoc if missing). Warp's full
+#                         bootstrap also installs Docker, gcloud, PowerShell etc., not needed here
 #   4. Build            - script/chetan/run (AI features off, see SPEC.md)
 #   5. Icon             - swaps in script/chetan/AppIcon.icns and re-signs the app
-#   6. Settings         - first run only: copies ~/.warp settings and themes to ~/.warp-oss
+#   6. Settings         - first run only: copies all of ~/.warp to ~/.warp-oss, so config and
+#                         looks match the official Warp; hotkey window on Cmd+Esc
 #   7. Install          - copies the app to ~/Applications/WarpOss.app and opens it
 #
 # See SPEC.md for the why behind each step.
@@ -39,6 +41,10 @@ ICON="script/chetan/AppIcon.icns"
 INSTALL_DIR="$HOME/Applications"
 FORK_CONFIG="$HOME/.warp-oss"
 
+# Cargo's built-in git client stalls on slow connections ("transfer too slow"); the system
+# git copes much better with Warp's ~20 git dependencies.
+export CARGO_NET_GIT_FETCH_WITH_CLI=true CARGO_HTTP_TIMEOUT=120 CARGO_NET_RETRY=5
+
 step() { printf '\n\033[1;35m==> %s\033[0m\n' "$1"; }
 
 step "1/7 Metal toolchain"
@@ -54,13 +60,14 @@ trap 'rm -rf "$SHADER_TMP"' EXIT
 xcrun -sdk macosx metal -c -I "$SHADER_DIR" "$SHADER_DIR/shaders.metal" -o "$SHADER_TMP/shaders.air"
 echo "shaders.metal OK"
 
-step "3/7 Bootstrap"
-if command -v cargo-bundle >/dev/null 2>&1; then
-  echo "Already bootstrapped (cargo-bundle found), skipping."
-else
-  echo "First run: installing build tools. This may ask for your password."
-  ./script/bootstrap --skip-common-skills
+step "3/7 Build tools"
+if ! command -v cargo-bundle >/dev/null 2>&1; then
+  ./script/install_cargo_bundle
 fi
+if ! command -v protoc >/dev/null 2>&1; then
+  brew install protobuf   # crates/remote_server/build.rs generates code with prost-build
+fi
+echo "cargo-bundle and protoc present."
 
 step "4/7 Building ($PROFILE). The first build takes a long time."
 # ${arr[@]+...} because macOS ships bash 3.2, where an empty array trips `set -u`.
@@ -89,26 +96,42 @@ if [[ -f "$FORK_CONFIG/settings.toml" ]]; then
   echo "$FORK_CONFIG/settings.toml already exists, leaving your fork settings alone."
 else
   mkdir -p "$FORK_CONFIG"
-  for file in settings.toml keybindings.yaml; do
-    if [[ -f "$HOME/.warp/$file" ]]; then
-      /bin/cp "$HOME/.warp/$file" "$FORK_CONFIG/"
-    fi
-  done
-  if [[ -d "$HOME/.warp/themes" ]]; then
-    /bin/cp -R "$HOME/.warp/themes" "$FORK_CONFIG/"
+  if [[ -d "$HOME/.warp" ]]; then
+    ditto "$HOME/.warp" "$FORK_CONFIG"   # everything: settings, keybindings, themes, workflows
   fi
   touch "$FORK_CONFIG/settings.toml"
-  # "default" shows the icon inside the app bundle (ours). Any other choice (e.g. "comets")
-  # replaces the Dock icon at runtime and would hide the custom icon.
-  python3 - "$FORK_CONFIG/settings.toml" <<'EOF'
-import re, sys
+  # - app_icon "default" shows the icon inside the app bundle (ours). Any other choice
+  #   (e.g. "comets") replaces the Dock icon at runtime and would hide the custom icon.
+  # - Hotkey window on Cmd+Esc: thumb + pinky, unused by macOS (Force Quit is Cmd+Opt+Esc),
+  #   and different from the official Warp's Ctrl+` so both apps can run at once.
+  python3 - "$FORK_CONFIG/settings.toml" <<'PYEOF'
+import re, sys, tomllib
 path = sys.argv[1]
 text = open(path).read()
 if re.search(r'(?m)^app_icon\s*=', text):
     text = re.sub(r'(?m)^app_icon\s*=.*$', 'app_icon = "default"', text)
+hotkey = tomllib.loads(text).get("global_hotkey", {}).get("dedicated_window")
+if hotkey and "settings" in hotkey:
+    text = re.sub(r'(?m)^keybinding\s*=.*$', 'keybinding = "cmd-escape"', text)
+    text = re.sub(r'(\[global_hotkey\.dedicated_window\]\s*\nenabled\s*=\s*)\w+', r'\1true', text)
+else:
+    text = text.rstrip("\n") + """
+
+[global_hotkey]
+
+[global_hotkey.dedicated_window]
+enabled = true
+
+[global_hotkey.dedicated_window.settings]
+keybinding = "cmd-escape"
+active_pin_position = "top"
+hide_window_when_unfocused = true
+pin_position_to_size_percentages = { top = { width = 100, height = 40 }, bottom = { width = 100, height = 30 }, left = { width = 40, height = 100 }, right = { width = 40, height = 100 } }
+"""
+tomllib.loads(text)  # refuse to write a broken file
 open(path, "w").write(text)
-EOF
-  echo "Copied ~/.warp settings, keybindings and themes to $FORK_CONFIG (app icon set to default)."
+PYEOF
+  echo "Copied ~/.warp to $FORK_CONFIG (app icon: default, hotkey window: Cmd+Esc)."
 fi
 
 if [[ "$PROFILE" == "debug" ]]; then
@@ -133,8 +156,7 @@ cat <<EOF
 
 Done: $INSTALL_DIR/WarpOss.app
 
-- Quick terminal: Ctrl+\` (both apps register it if both have the hotkey window on; turn it
-  off in one of them under Settings > Features > Keys).
+- Quick terminal: Cmd+Esc (the official Warp keeps Ctrl+\`, so they don't clash).
 - Turn the cursor trail off without rebuilding:
     launchctl setenv WARP_DISABLE_CURSOR_TRAIL 1   (then relaunch WarpOss)
 - If the Dock still shows the old icon: killall Dock
