@@ -1,0 +1,169 @@
+# Cargo features of app/Cargo.toml that this fork switches OFF.
+# script/chetan/features.py builds the feature list as:
+#     app's `default` features  minus  every name in this file
+# so new upstream features stay on automatically, and only these stay off.
+#
+# One feature per line. Lines starting with # are comments.
+# "?" in a comment = unsure it's AI-only; remove the line to switch it back on.
+#
+# Turning a feature off only stops it being enabled at runtime (see
+# app/src/features.rs). The code is still compiled, so this cannot break the
+# build, but it also doesn't make builds faster.
+
+# --- Agent mode: the AI chat / agent that lives in the input --------------
+agent_mode
+external_agent_mode_context
+default_waterfall_mode
+am_workflows
+render_agent_mode_output_markdown
+agent_mode_primary_xml
+agent_mode_pre_plan_xml
+agent_decides_command_execution
+fast_forward_autoexecute_button
+agent_view
+agent_view_block_context
+agent_view_conversation_list_view
+agent_management_view
+agent_management_details_view
+interactive_conversation_management_view
+agent_onboarding
+agent_tips
+agent_toolbar_editor
+named_agents
+agent_shared_sessions
+ask_user_question
+active_conversation_requires_interaction
+pending_user_query_indicator
+queue_slash_command
+queued_prompts_v2
+inline_slash_commands
+rewind_slash_command
+revert_to_checkpoints
+summarize_conversation_command
+summarization_cancellation_confirmation
+fork_from_command
+transfer_control_tool
+ai_resume_button
+reload_stale_conversation_files
+linked_code_blocks                      # ? code blocks inside AI answers
+
+# --- AI context: attaching things to AI prompts --------------------------
+ai_context_menu
+ai_context_menu_code
+at_menu_outside_of_ai_mode
+image_as_context
+selection_as_context
+drive_objects_as_context
+diff_set_as_context
+conversations_as_context
+github_pr_prompt_chip
+inline_repo_menu                        # ? repo picker for agents
+context_window_usage_v2
+context_window_usage_breakdown
+
+# --- Agent tools, skills, rules ---------------------------------------------
+grep_tool
+file_retrieval_tools
+read_image_files
+web_search_ui
+web_fetch_ui
+search_codebase_ui
+remote_codebase_indexing
+ai_rules
+suggested_rules
+list_skills
+bundled_skills
+skill_arguments
+oz_platform_skills
+pr_comments_v2
+pr_comments_skill
+artifact_command
+conversation_artifacts
+integration_command                     # ? Slack/Linear integrations for agents
+figma_detection
+
+# --- MCP (tool servers for AI agents) ---------------------------------------
+mcp_server
+mcp_oauth
+mcp_grouped_server_context
+file_based_mcp
+well_known_mcp_ids
+managed_mcp_credential_refresh
+factory_mcp
+preview_urls_mcp
+
+# --- Computer use -------------------------------------------------------------
+agent_mode_computer_use
+background_computer_use
+computer_use_mcp
+
+# --- Models, keys, billing for AI ---------------------------------------------
+inline_model_selector
+restore_prompt_on_inline_model_selector_search
+fallback_model_load_output_messaging
+api_key_management
+team_api_keys
+solo_user_byok
+custom_model_routers
+supergrok
+chatgpt_subscription
+gemini_enterprise
+usage_based_pricing
+billing_and_usage_page_v2
+global_ai_analytics_collection
+shared_block_title_generation           # AI-written block titles
+multi_profile                           # agent permission profiles
+profiles_design_revamp
+inline_profile_selector
+file_backed_execution_profiles
+
+# --- Cloud agents, Oz, handoff ------------------------------------------------
+cloud_mode
+cloud_mode_from_local_session
+cloud_mode_image_context
+cloud_mode_input_v2
+cloud_mode_setup_v2
+cloud_conversations
+cloud_environments
+create_environment_slash_command
+cloud_runners
+cloud_agent_runners
+cloud_agent_execution_config
+cloud_agent_shell_respawn
+ambient_agents_command_line
+ambient_agents_image_upload
+ambient_agents_rtc
+scheduled_ambient_agents
+sync_ambient_plans
+conversation_api
+oz_identity_federation
+oz_launch_modal
+oz_changelog_updates
+oz_handoff
+handoff_local_cloud
+handoff_cloud_cloud
+orchestration_launch_modal
+agent_cli_launch_modal
+factory_deferred_repositories
+warp_managed_secrets                    # ? secrets for cloud agents
+shell_widget_handoff                    # ? hands the shell to an agent
+
+# --- Third-party CLI agents (Claude Code, Codex, OpenCode) inside Warp ------
+agent_harness
+acp_harness
+cli_agent_rich_input
+ctrl_c_cancels_third_party_harness
+codex_notifications
+codex_plugin
+open_code_notifications
+hoa_code_review
+hoa_notifications
+hoa_onboarding_flow
+hoa_remote_control
+
+# --- Code review of agent changes ---------------------------------------------
+auto_open_code_review_pane
+inline_code_review                      # ? also reviews normal git diffs
+remote_code_review
+v4a_file_diffs
+vertical_tabs_summary_mode              # ? AI-written tab summaries

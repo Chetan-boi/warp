@@ -1,0 +1,33 @@
+#!/bin/bash
+#
+# Build and run this fork: macOS only, AI switched off. Use this INSTEAD of
+# ./script/run. See SPEC.md for why each choice was made.
+#
+# Differences from ./script/run:
+#   - refuses to run on anything but macOS (this fork only targets macOS)
+#   - always builds the OSS channel (bundle "WarpOss", binary warp-oss)
+#   - skips installing Warp's "common skills" (AI agent skill files)
+#   - builds with --no-default-features and our own list from features.py:
+#     Warp's defaults minus script/chetan/ai-denylist.txt, and without `gui`
+#     (which only adds voice_input, the AI voice prompt)
+#
+# Extra arguments are passed through to ./script/macos/run, for example:
+#   script/chetan/run --release      # optimised build
+#   script/chetan/run --dont-open    # build the .app but don't launch it
+set -euo pipefail
+
+if [[ "$(uname -s)" != "Darwin" ]]; then
+  echo "This fork only builds on macOS." >&2
+  exit 1
+fi
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")"/../.. && pwd)"
+cd "$REPO_ROOT"
+
+FEATURES="$(python3 script/chetan/features.py)"
+export FEATURES
+export WARP_BIN_NAME="warp-oss"
+export WARP_CHANNEL="oss"
+
+echo "Building WarpOss with $(echo "$FEATURES" | tr ',' '\n' | wc -l | tr -d ' ') features (AI ones off)."
+exec ./script/macos/run --no-default-features "$@"
