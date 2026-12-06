@@ -119,10 +119,18 @@ the build will fail without it. `cargo-bundle` is **not** installed.
 3. `script/chetan/run --dont-open`. The first build will be long (tens of minutes).
 4. Fix anything that breaks. If a denylisted feature turns out to be needed,
    remove its line from `ai-denylist.txt` rather than editing Rust code.
-5. Launch `WarpOss.app` (path printed by the script, under
+5. **Copy your settings across before first launch.** The OSS channel reads its own folder,
+   `~/.warp-oss`, not `~/.warp` (`crates/warp_core/src/paths.rs`, `Channel::Oss`).
+   Without this the fork opens with default everything (no wallpaper theme, font, vim mode
+   or hotkey window):
+   `mkdir -p ~/.warp-oss && cp ~/.warp/settings.toml ~/.warp/keybindings.yaml ~/.warp-oss/ && cp -R ~/.warp/themes ~/.warp-oss/`
+   The theme file points at `~/.warp/themes/…png` by relative path, so copying the whole
+   `themes` folder keeps the wallpaper working. If the hotkey window should only exist in
+   one app, set `[global_hotkey.dedicated_window] enabled = false` in the other's settings.
+6. Launch `WarpOss.app` (path printed by the script, under
    `target/debug/bundle/osx/`). Check: no AI entry points, blocks work,
    completions work.
-6. Optional: `./script/presubmit` (fmt, clippy, tests).
+7. Optional: `./script/presubmit` (fmt, clippy, tests).
 
 **Never** build with `--features release_bundle`: it turns on
 `RELEASE_FLAGS` (`crates/warp_features/src/lib.rs:1123`), including
